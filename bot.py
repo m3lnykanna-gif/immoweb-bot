@@ -38,6 +38,22 @@ db = DB(os.getenv("DB_PATH", "bot.db"))
 client = ImmowebClient(lang=LANG, search_type=os.getenv("SEARCH_TYPE", "house-and-apartment"))
 
 TYPE_UA = {"APARTMENT": "Квартира", "HOUSE": "Будинок"}
+REGION_UA = {"FLANDERS": "Фландрія", "WALLONIE": "Валлонія", "WALLONIA": "Валлонія",
+             "BRUSSELS": "Брюссель", "BRUXELLES": "Брюссель"}
+PROVINCE_UA = {
+    "Antwerp": "Антверпен", "Limburg": "Лімбург", "East Flanders": "Східна Фландрія",
+    "West Flanders": "Західна Фландрія", "Flemish Brabant": "Фламандський Брабант",
+    "Walloon Brabant": "Валлонський Брабант", "Hainaut": "Ено", "Liège": "Льєж",
+    "Luxembourg": "Люксембург", "Namur": "Намюр", "Brussels": "Брюссель",
+}
+
+
+def region_ua(r: str | None) -> str | None:
+    if not r:
+        return None
+    return REGION_UA.get(str(r).upper(), r)
+
+
 ADV_UA = {"owner": "🙋 Власник", "agency": "🏢 Агенція", "unknown": "невідомо"}
 
 
@@ -47,7 +63,20 @@ def money(v: float | None) -> str:
 
 def format_listing(l: Listing) -> str:
     e = lambda s: html.escape(str(s)) if s is not None else "—"
-    city = f"{l.city} ({l.postal_code})" if l.city and l.postal_code else (l.city or l.postal_code)
+    reg = region_ua(l.region)
+    if reg:
+        city = f"{l.city}, {l.postal_code}" if l.city and l.postal_code else (l.city or l.postal_code)
+    else:
+        city = f"{l.city} ({l.postal_code})" if l.city and l.postal_code else (l.city or l.postal_code)
+    if reg:
+        city = f"{city or '—'} ({reg})"
+    area = None
+    if l.district:
+        area = f"округ {l.district}"
+        if l.province and l.province != l.district:
+            area += f", провінція {PROVINCE_UA.get(l.province, l.province)}"
+    elif l.province:
+        area = f"провінція {PROVINCE_UA.get(l.province, l.province)}"
     price = money(l.price) + " / міс"
     if l.costs:
         price += f" (+{money(l.costs)} витрати)"
@@ -56,11 +85,16 @@ def format_listing(l: Listing) -> str:
         f"🏠 <b>Нове оголошення — {e(title)}</b>",
         "",
         f"📍 <b>Місто:</b> {e(city)}",
+    ]
+    if area:
+        lines.append(f"🧭 <b>Регіон:</b> {e(area)}")
+    lines += [
         f"💶 <b>Ціна:</b> {e(price)}",
         f"🛏 <b>Спалень:</b> {e(l.bedrooms)}",
         f"⚡️ <b>EPC:</b> {e(l.epc)}",
         f"🗺 <b>Адреса:</b> {e(l.address or 'не вказана')}",
-        f"👤 <b>Від кого:</b> {ADV_UA[l.advertiser]}",
+        f"👤 <b>Від кого:</b> {ADV_UA[l.advertiser]}"
+        + (f" ({e(l.agency)})" if l.agency else ""),
     ]
     if l.surface:
         lines.insert(5, f"📐 <b>Площа:</b> {l.surface} м²")
