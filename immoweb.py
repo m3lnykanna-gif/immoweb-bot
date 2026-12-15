@@ -28,6 +28,10 @@ class Listing:
     epc: str | None
     advertiser: str  # "owner" | "agency" | "unknown"
     photo: str | None
+    agency: str | None = None
+    region: str | None = None
+    district: str | None = None
+    province: str | None = None
 
 
 def _get(d: Any, *path, default=None):
@@ -41,25 +45,23 @@ def _get(d: Any, *path, default=None):
 
 
 def _advertiser(raw: dict) -> str:
-    """Визначає, хто подав оголошення: власник чи агенція."""
-    flags = raw.get("flags") or {}
-    for key in ("isPrivateOwner", "isPrivate", "privateOwner"):
-        if flags.get(key) is True:
-            return "owner"
-    types = []
-    for c in raw.get("customers") or []:
-        if isinstance(c, dict) and c.get("type"):
-            types.append(str(c["type"]).upper())
-    adv = raw.get("advertiser")
-    if isinstance(adv, dict) and adv.get("type"):
-        types.append(str(adv["type"]).upper())
-    for t in types:
-        if "PRIVATE" in t or "OWNER" in t or "PARTICULIER" in t:
-            return "owner"
-    for t in types:
-        if any(k in t for k in ("AGEN", "NOTAR", "PROMOT", "DEVELOP", "PROFESSIONAL")):
-            return "agency"
+    """Визначає, хто подав оголошення: власник чи агенція.
+    Immoweb пише в customerName "PRIVATE" для власника, інакше назву агенції."""
+    name = str(raw.get("customerName") or "").strip()
+    if name.upper() == "PRIVATE":
+        return "owner"
+    if name:
+        return "agency"
+    if raw.get("customerLogoUrl"):
+        return "agency"
     return "unknown"
+
+
+def _agency_name(raw: dict) -> str | None:
+    name = str(raw.get("customerName") or "").strip()
+    if name and name.upper() != "PRIVATE":
+        return name
+    return None
 
 
 def _epc(raw: dict) -> str | None:
@@ -116,6 +118,10 @@ def parse_listing(raw: dict, lang: str = "en") -> Listing | None:
         surface=_get(raw, "property", "netHabitableSurface"),
         epc=_epc(raw),
         advertiser=_advertiser(raw),
+        agency=_agency_name(raw),
+        region=loc.get("regionCode") or loc.get("region"),
+        district=loc.get("district"),
+        province=loc.get("province"),
         photo=photo,
     )
 
