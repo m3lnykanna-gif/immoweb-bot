@@ -1,21 +1,29 @@
-# Запускає бота кожні 5 хвилин на серверах GitHub.
-# Кожен запуск працює ~4,5 хв, тож бот майже весь час "онлайн".
+# Бот працює на серверах GitHub "естафетою":
+# кожен запуск працює ~50 хв, а в кінці сам запускає наступний.
+# Розклад (cron) — лише запасний варіант: якщо естафета колись обірветься,
+# він підхопить бота знову.
 name: immoweb-bot
 
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "*/15 * * * *"
   workflow_dispatch: # кнопка "Run workflow" для ручного запуску
+  push:
+    branches: [main] # після зміни файлів бот одразу підхоплює новий код
 
 # Ніколи не запускати дві копії бота одночасно
 concurrency:
   group: immoweb-bot
   cancel-in-progress: false
 
+permissions:
+  contents: read
+  actions: write # потрібно, щоб бот міг сам запустити наступний запуск
+
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -39,7 +47,7 @@ jobs:
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           DB_PATH: data/bot.db
-          RUN_SECONDS: "270"
+          RUN_SECONDS: "3000"
           POLL_INTERVAL: "120"
           PAGES: "2"
           SEARCH_TYPE: house-and-apartment
@@ -52,3 +60,10 @@ jobs:
         with:
           path: data
           key: bot-state-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # Передаємо естафету: запускаємо наступний запуск
+      - name: Start next run
+        if: always()
+        run: gh workflow run bot.yml --ref ${{ github.ref_name }} --repo ${{ github.repository }}
+        env:
+          GH_TOKEN: ${{ github.token }}
