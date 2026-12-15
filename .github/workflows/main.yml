@@ -1,0 +1,54 @@
+# Запускає бота кожні 5 хвилин на серверах GitHub.
+# Кожен запуск працює ~4,5 хв, тож бот майже весь час "онлайн".
+name: immoweb-bot
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch: # кнопка "Run workflow" для ручного запуску
+
+# Ніколи не запускати дві копії бота одночасно
+concurrency:
+  group: immoweb-bot
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      # Відновлюємо базу (користувачі, фільтри, вже бачені оголошення) з минулого запуску
+      - name: Restore state
+        uses: actions/cache/restore@v4
+        with:
+          path: data
+          key: bot-state-${{ github.run_id }}
+          restore-keys: bot-state-
+
+      - name: Run bot
+        run: python bot.py
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          DB_PATH: data/bot.db
+          RUN_SECONDS: "270"
+          POLL_INTERVAL: "120"
+          PAGES: "2"
+          SEARCH_TYPE: house-and-apartment
+          LANG_CODE: en
+
+      # Зберігаємо базу для наступного запуску
+      - name: Save state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data
+          key: bot-state-${{ github.run_id }}-${{ github.run_attempt }}
