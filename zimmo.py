@@ -10,6 +10,7 @@ import html as _html
 import json
 import logging
 import re
+import time
 
 from curl_cffi.requests import AsyncSession
 
@@ -214,17 +215,54 @@ def parse_search_page(page: str) -> list[Listing]:
     return out
 
 
+# Різні "браузери", під які маскується бот. Якщо Zimmo блокує один — пробуємо інший.
+PROFILES = ["chrome", "safari", "firefox", "edge"]
+HEADERS = {
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "nl-BE,nl;q=0.9,en;q=0.8",
+    "Referer": BASE + "/nl/",
+}
+BACKOFF_SECONDS = 30 * 60  # після блокування — пауза 30 хв, щоб не спамити сайт і журнал
+
+
 class ZimmoClient:
     def __init__(self):
-        self.session = AsyncSession(impersonate="chrome", timeout=30)
+        self._profile = 0
+        self._warm = False
+        self._blocked_until = 0.0
+        self.session = AsyncSession(impersonate=PROFILES[0], timeout=30)
+
+    async def _switch_profile(self):
+        await self.session.close()
+        self._profile = (self._profile + 1) % len(PROFILES)
+        self.session = AsyncSession(impersonate=PROFILES[self._profile], timeout=30)
+        self._warm = False
+
+    async def _warm_up(self):
+        """Спершу відкриваємо головну сторінку, щоб отримати cookies, як звичайний браузер."""
+        if self._warm:
+            return
+        self._warm = True
+        try:
+            await self.session.get(BASE + "/nl/", headers=HEADERS)
+        except Exception:
+            pass
 
     async def _get(self, url: str, **params) -> str | None:
-        r = await self.session.get(url, params=params or None,
-                                   headers={"Accept-Language": "nl-BE,nl;q=0.9"})
-        if r.status_code != 200:
-            log.warning("Zimmo відповів %s на %s", r.status_code, url)
+        if time.time() < self._blocked_until:
             return None
-        return r.text
+        for attempt in range(2):
+            await self._warm_up()
+            r = await self.session.get(url, params=params or None, headers=HEADERS)
+            if r.status_code == 200:
+                return r.text
+            if r.status_code in (403, 429) and attempt == 0:
+                await self._switch_profile()
+                continue
+            break
+        log.warning("Zimmo відповів %s на %s — пауза %s хв", r.status_code, url, BACKOFF_SECONDS // 60)
+        self._blocked_until = time.time() + BACKOFF_SECONDS
+        return None
 
     async def fetch_newest(self, pages: int = 1) -> list[Listing]:
         out: list[Listing] = []
