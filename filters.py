@@ -8,6 +8,29 @@ from immoweb import Listing
 
 EPC_ORDER = ["A++", "A+", "A", "B", "C", "D", "E", "F", "G"]
 
+REGIONS = {"FLANDERS": "Фландрія", "WALLONIA": "Валлонія", "BRUSSELS": "Брюссель"}
+_REGION_ALIASES = {"FLANDERS": "FLANDERS", "VLAANDEREN": "FLANDERS", "FLANDRE": "FLANDERS",
+                   "WALLONIE": "WALLONIA", "WALLONIA": "WALLONIA", "WALLONIË": "WALLONIA",
+                   "BRUSSELS": "BRUSSELS", "BRUXELLES": "BRUSSELS", "BRUSSEL": "BRUSSELS"}
+
+
+def listing_region(l: Listing) -> str | None:
+    """Регіон оголошення: FLANDERS / WALLONIA / BRUSSELS (з сайту або за поштовим індексом)."""
+    r = _REGION_ALIASES.get(str(l.region or "").upper())
+    if r:
+        return r
+    try:
+        p = int(str(l.postal_code)[:4])
+    except (TypeError, ValueError):
+        return None
+    if 1000 <= p <= 1299:
+        return "BRUSSELS"
+    if 1300 <= p <= 1499 or 4000 <= p <= 7999:
+        return "WALLONIA"
+    if 1500 <= p <= 3999 or 8000 <= p <= 9999:
+        return "FLANDERS"
+    return None
+
 
 @dataclass
 class Filters:
@@ -19,6 +42,7 @@ class Filters:
     epc_max: str | None = None  # найгірший прийнятний клас, напр. "C"
     property_type: str | None = None  # None / "APARTMENT" / "HOUSE"
     advertiser: str | None = None  # None / "owner" / "agency"
+    regions: list[str] = field(default_factory=list)  # [] = усі; FLANDERS / WALLONIA / BRUSSELS
 
     @classmethod
     def from_dict(cls, d: dict) -> "Filters":
@@ -34,6 +58,10 @@ class Filters:
             if self.price_min is not None and l.price < self.price_min:
                 return False
             if self.price_max is not None and l.price > self.price_max:
+                return False
+        if self.regions:
+            r = listing_region(l)
+            if r and r not in self.regions:
                 return False
         if self.cities:
             wanted = {c.strip().lower() for c in self.cities}
@@ -68,6 +96,7 @@ class Filters:
         advs = {None: "усі", "owner": "тільки власник", "agency": "тільки агенції"}
         return (
             f"💶 Ціна: {rng(self.price_min, self.price_max, ' €')}\n"
+            f"🗺 Регіон: {', '.join(REGIONS.get(r, r) for r in self.regions) if self.regions else 'усі'}\n"
             f"🏙 Міста: {', '.join(self.cities) if self.cities else 'усі'}\n"
             f"🛏 Спальні: {rng(self.bedrooms_min, self.bedrooms_max)}\n"
             f"⚡️ EPC: {'не гірше ' + self.epc_max if self.epc_max else 'будь-який'}\n"
