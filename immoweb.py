@@ -32,6 +32,7 @@ class Listing:
     region: str | None = None
     district: str | None = None
     province: str | None = None
+    source: str = "IMMOWEB"
 
 
 def _get(d: Any, *path, default=None):
