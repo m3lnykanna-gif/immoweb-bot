@@ -10,10 +10,9 @@ from zimmo import HEADERS, SEARCH_API, ZimmoClient, fetch_anonymous_token, parse
 
 async def main():
     async with AsyncSession(impersonate="chrome", timeout=30) as s:
-        token, status, text = await fetch_anonymous_token(s)
+        token, status, text = await fetch_anonymous_token(s, verbose=True)
         print(f"1) Токен: статус {status}, отримано: {'ТАК' if token else 'НІ'}")
         if not token:
-            print("   відповідь:", text)
             return
         variants = {
             "cookie": {"Cookie": f"jwt={token}"},
