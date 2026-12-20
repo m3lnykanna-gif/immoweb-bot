@@ -234,6 +234,8 @@ def parse_search_page(page: str) -> list[Listing]:
 # Zimmo блокує www.zimmo.be для GitHub (403), але сам сайт бере дані з
 # search-api.zimmo.be — туди звертаємося напряму, як браузер.
 SEARCH_API = "https://search-api.zimmo.be/listings/search?zimmo-build=1"
+# Анонімний токен (як у будь-якого відвідувача сайту): живе 24 год, бот бере новий сам.
+TOKEN_API = "https://user-api.zimmo.be/token/anonymous"
 PAGE_SIZE = 50
 PROFILES = ["chrome", "safari", "firefox", "edge"]
 HEADERS = {
@@ -268,11 +270,67 @@ def parse_search_api(data: dict) -> list[Listing]:
     return [l for _, l in out]
 
 
+def _jwt_exp(token: str) -> float:
+    """Час завершення дії токена (поле exp)."""
+    import base64
+    try:
+        part = token.split(".")[1]
+        return float(json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))).get("exp", 0))
+    except Exception:
+        return 0.0
+
+
+def _find_token(data) -> str | None:
+    """Шукає JWT у відповіді, хоч би як називалось поле."""
+    if isinstance(data, str):
+        return data if data.startswith("eyJ") and data.count(".") == 2 else None
+    if isinstance(data, dict):
+        for k in ("token", "jwt", "accessToken", "access_token"):
+            t = _find_token(data.get(k))
+            if t:
+                return t
+        for v in data.values():
+            t = _find_token(v)
+            if t:
+                return t
+    return None
+
+
+async def fetch_anonymous_token(session) -> tuple[str | None, int, str]:
+    """Повертає (токен, статус, початок відповіді)."""
+    import uuid
+    r = await session.post(TOKEN_API, data=json.dumps({"channel": "web", "deviceId": str(uuid.uuid4())}),
+                           headers=HEADERS)
+    token = None
+    try:
+        token = _find_token(r.json())
+    except Exception:
+        pass
+    if not token:
+        try:
+            token = session.cookies.get("jwt")
+        except Exception:
+            token = None
+    return token, r.status_code, (r.text or "")[:120]
+
+
 class ZimmoClient:
     def __init__(self):
         self._profile = 0
         self._blocked_until = 0.0
+        self._token: str | None = None
+        self._token_exp = 0.0
         self.session = AsyncSession(impersonate=PROFILES[0], timeout=30)
+
+    async def _ensure_token(self, force: bool = False) -> str | None:
+        if not force and self._token and time.time() < self._token_exp - 600:
+            return self._token
+        token, status, text = await fetch_anonymous_token(self.session)
+        if not token:
+            log.warning("Zimmo: не вдалося отримати токен (%s): %s", status, text)
+            return None
+        self._token, self._token_exp = token, _jwt_exp(token) or time.time() + 3600
+        return token
 
     async def _switch_profile(self):
         await self.session.close()
@@ -284,13 +342,21 @@ class ZimmoClient:
             return None
         r = None
         for attempt in range(2):
-            r = await self.session.post(SEARCH_API, data=json.dumps(body), headers=HEADERS)
+            token = await self._ensure_token(force=attempt > 0)
+            headers = dict(HEADERS)
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
+                headers["Cookie"] = f"jwt={token}"
+            r = await self.session.post(SEARCH_API, data=json.dumps(body), headers=headers)
             if r.status_code == 200:
                 try:
                     return r.json()
                 except Exception:
                     log.warning("Zimmo: відповідь не JSON: %s", (r.text or "")[:200])
                     return None
+            if r.status_code == 401 and attempt == 0:
+                self._token = None  # токен застарів — візьмемо новий
+                continue
             if r.status_code in (403, 429) and attempt == 0:
                 await self._switch_profile()
                 continue
