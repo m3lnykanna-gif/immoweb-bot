@@ -87,8 +87,10 @@ def _ld(chunk: str) -> dict:
 def parse_search_page(page: str) -> list[Listing]:
     """Розбирає картки оголошень зі сторінки пошуку Immovlan (у порядку на сторінці)."""
     out: list[Listing] = []
+    promo: list[Listing] = []  # платні "підняті" оголошення (upsell) — Immovlan закріплює їх нагорі
     seen: set[str] = set()
     for chunk in _ARTICLE_SPLIT.split(page)[1:]:
+        is_promo = "v3-search-card-upsell" in chunk[:chunk.find(">")]
         chunk = chunk.split('<nav class="v3-pagination"', 1)[0]
         m = _DATA_URL_RE.search(chunk)
         if not m:
@@ -152,7 +154,7 @@ def parse_search_page(page: str) -> list[Listing]:
             ptype = "HOUSE" if slug in HOUSE_SLUGS else "APARTMENT"
         img = _IMG_RE.search(chunk)
 
-        out.append(Listing(
+        (promo if is_promo else out).append(Listing(
             id=f"immovlan:{code}",
             url=url,
             property_type=ptype,
@@ -172,7 +174,7 @@ def parse_search_page(page: str) -> list[Listing]:
             province=province_from_postcode(postal),
             source="IMMOVLAN",
         ))
-    return out
+    return out + promo  # підняті — в кінець, щоб не заважали /last
 
 
 class ImmovlanClient:
