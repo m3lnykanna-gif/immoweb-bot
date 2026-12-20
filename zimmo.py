@@ -299,14 +299,12 @@ def _find_token(data) -> str | None:
 def _token_bodies() -> list[dict]:
     """Варіанти тіла запиту — як надсилає сайт (поля взято з самого токена)."""
     import uuid
-    dev, ident, sess = (str(uuid.uuid4()) for _ in range(3))
+    dev = str(uuid.uuid4())
+    base = {"channel": "web", "deviceId": dev, "locale": "nl"}
     return [
-        {"channel": "web", "deviceId": dev, "identifiableDeviceId": ident, "sessionId": sess},
-        {"channel": "web", "deviceId": dev, "identifiableDeviceId": ident},
-        {"channel": "web", "deviceId": dev},
-        {"channel": "web"},
-        {"channel": "WEB", "deviceId": dev},
-        {"channel": "web", "device": {"id": dev}},
+        {**base, "deviceName": "Chrome on Windows"},
+        {**base, "deviceName": "Chrome", "locale": "nl_BE"},
+        {**base, "deviceName": "Windows"},
     ]
 
 
