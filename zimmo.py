@@ -296,22 +296,43 @@ def _find_token(data) -> str | None:
     return None
 
 
-async def fetch_anonymous_token(session) -> tuple[str | None, int, str]:
-    """Повертає (токен, статус, початок відповіді)."""
+def _token_bodies() -> list[dict]:
+    """Варіанти тіла запиту — як надсилає сайт (поля взято з самого токена)."""
     import uuid
-    r = await session.post(TOKEN_API, data=json.dumps({"channel": "web", "deviceId": str(uuid.uuid4())}),
-                           headers=HEADERS)
-    token = None
-    try:
-        token = _find_token(r.json())
-    except Exception:
-        pass
-    if not token:
+    dev, ident, sess = (str(uuid.uuid4()) for _ in range(3))
+    return [
+        {"channel": "web", "deviceId": dev, "identifiableDeviceId": ident, "sessionId": sess},
+        {"channel": "web", "deviceId": dev, "identifiableDeviceId": ident},
+        {"channel": "web", "deviceId": dev},
+        {"channel": "web"},
+        {"channel": "WEB", "deviceId": dev},
+        {"channel": "web", "device": {"id": dev}},
+    ]
+
+
+async def fetch_anonymous_token(session, verbose: bool = False) -> tuple[str | None, int, str]:
+    """Повертає (токен, статус, відповідь). Перебирає варіанти тіла, поки якийсь не спрацює."""
+    status, text = 0, ""
+    for body in _token_bodies():
+        r = await session.post(TOKEN_API, data=json.dumps(body), headers=HEADERS)
+        status, text = r.status_code, (r.text or "")[:600]
+        token = None
         try:
-            token = session.cookies.get("jwt")
+            token = _find_token(r.json())
         except Exception:
-            token = None
-    return token, r.status_code, (r.text or "")[:120]
+            pass
+        if not token:
+            try:
+                token = session.cookies.get("jwt")
+            except Exception:
+                token = None
+        if verbose:
+            print(f"   поля {sorted(body)} -> {status} {'ТОКЕН Є' if token else text}")
+        if token:
+            return token, status, text
+        if status not in (400, 422):
+            break
+    return None, status, text
 
 
 class ZimmoClient:
