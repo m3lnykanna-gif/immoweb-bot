@@ -72,6 +72,22 @@ def _advertiser(estate: dict, dealer: dict | None) -> str:
     return "unknown"
 
 
+def _epc(label) -> str | None:
+    """'A_PLUS' -> 'A+', 'A_PLUS_PLUS' -> 'A++'."""
+    if not label:
+        return None
+    s = str(label).upper().replace("_PLUS", "+").replace("PLUS", "+").replace("_", "")
+    return s or None
+
+
+def _bedrooms(d: dict, estate: dict):
+    beds = _get(d, "enriched", "bedrooms")
+    if beds is not None:
+        return beds
+    n = sum(1 for x in estate.get("layout") or [] if str(x.get("spaceType", "")).upper() == "BEDROOM")
+    return n or None
+
+
 def parse_detail(d: dict) -> Listing | None:
     """Перетворює об'єкт LISTING_DETAIL_<код> на Listing."""
     estate = d.get("estate") or {}
@@ -81,7 +97,7 @@ def parse_detail(d: dict) -> Listing | None:
         return None
     dealer = d.get("dealer")
 
-    city = _get(loc, "locality", "nl") or _get(loc, "locality", "en")
+    city = (_get(loc, "locality", "nl") or _get(loc, "locality", "en") or "").strip() or None
     postal = loc.get("postalCode")
     street = " ".join(str(x) for x in (loc.get("street"), loc.get("streetNumber")) if x)
     if street and loc.get("streetBus"):
@@ -111,10 +127,10 @@ def parse_detail(d: dict) -> Listing | None:
         postal_code=str(postal) if postal else None,
         address=address,
         price=_get(estate, "price", "value"),
-        costs=_get(estate, "commonCost", "money", "value"),
-        bedrooms=_get(d, "enriched", "bedrooms"),
+        costs=_get(estate, "commonCost", "money", "value") or _get(estate, "monthlyCosts", "value"),
+        bedrooms=_bedrooms(d, estate),
         surface=_get(estate, "floorspaceSurface", "value"),
-        epc=_get(estate, "certificate", "epcCertificate", "energyLabel"),
+        epc=_epc(_get(estate, "certificate", "epcCertificate", "energyLabel")),
         advertiser=_advertiser(estate, dealer),
         photo=photo,
         agency=dealer.get("name") if isinstance(dealer, dict) else None,
@@ -215,20 +231,46 @@ def parse_search_page(page: str) -> list[Listing]:
     return out
 
 
-# Різні "браузери", під які маскується бот. Якщо Zimmo блокує один — пробуємо інший.
+# Zimmo блокує www.zimmo.be для GitHub (403), але сам сайт бере дані з
+# search-api.zimmo.be — туди звертаємося напряму, як браузер.
+SEARCH_API = "https://search-api.zimmo.be/listings/search?zimmo-build=1"
+PAGE_SIZE = 50
 PROFILES = ["chrome", "safari", "firefox", "edge"]
 HEADERS = {
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept": "application/json, text/plain, */*",
     "Accept-Language": "nl-BE,nl;q=0.9,en;q=0.8",
-    "Referer": BASE + "/nl/",
+    "Content-Type": "application/json",
+    "Origin": BASE,
+    "Referer": BASE + "/",
 }
 BACKOFF_SECONDS = 30 * 60  # після блокування — пауза 30 хв, щоб не спамити сайт і журнал
+
+
+def search_body(page: int) -> dict:
+    return {
+        "filter": {"status": {"in": ["TO_RENT"]}, "category": {"in": ["HOUSE", "APARTMENT"]}},
+        "paging": {"from": (page - 1) * PAGE_SIZE, "size": PAGE_SIZE},
+        "sorting": [{"order": "DESC", "type": "RANKING_SCORE"}],
+    }
+
+
+def parse_search_api(data: dict) -> list[Listing]:
+    out = []
+    for item in data.get("listings") or []:
+        try:
+            l = parse_detail(item)
+        except Exception as exc:
+            log.warning("Zimmo: не вдалося розібрати оголошення: %s", exc)
+            continue
+        if l:
+            out.append((item.get("createdAt") or "", l))
+    out.sort(key=lambda x: x[0], reverse=True)  # найновіші першими
+    return [l for _, l in out]
 
 
 class ZimmoClient:
     def __init__(self):
         self._profile = 0
-        self._warm = False
         self._blocked_until = 0.0
         self.session = AsyncSession(impersonate=PROFILES[0], timeout=30)
 
@@ -236,68 +278,41 @@ class ZimmoClient:
         await self.session.close()
         self._profile = (self._profile + 1) % len(PROFILES)
         self.session = AsyncSession(impersonate=PROFILES[self._profile], timeout=30)
-        self._warm = False
 
-    async def _warm_up(self):
-        """Спершу відкриваємо головну сторінку, щоб отримати cookies, як звичайний браузер."""
-        if self._warm:
-            return
-        self._warm = True
-        try:
-            await self.session.get(BASE + "/nl/", headers=HEADERS)
-        except Exception:
-            pass
-
-    async def _get(self, url: str, **params) -> str | None:
+    async def _post(self, body: dict) -> dict | None:
         if time.time() < self._blocked_until:
             return None
+        r = None
         for attempt in range(2):
-            await self._warm_up()
-            r = await self.session.get(url, params=params or None, headers=HEADERS)
+            r = await self.session.post(SEARCH_API, data=json.dumps(body), headers=HEADERS)
             if r.status_code == 200:
-                return r.text
+                try:
+                    return r.json()
+                except Exception:
+                    log.warning("Zimmo: відповідь не JSON: %s", (r.text or "")[:200])
+                    return None
             if r.status_code in (403, 429) and attempt == 0:
                 await self._switch_profile()
                 continue
             break
-        log.warning("Zimmo відповів %s на %s — пауза %s хв", r.status_code, url, BACKOFF_SECONDS // 60)
+        log.warning("Zimmo відповів %s — пауза %s хв", r.status_code, BACKOFF_SECONDS // 60)
         self._blocked_until = time.time() + BACKOFF_SECONDS
         return None
 
     async def fetch_newest(self, pages: int = 1) -> list[Listing]:
         out: list[Listing] = []
         for page in range(1, pages + 1):
-            params = {"category": "HOUSE,APARTMENT"}
-            if page > 1:
-                params["page"] = page
-            text = await self._get(SEARCH_URL, **params)
-            if not text:
+            data = await self._post(search_body(page))
+            if not data:
                 break
-            items = parse_search_page(text)
+            items = parse_search_api(data)
             if not items:
-                log.warning("Zimmo: на сторінці %s не знайдено оголошень (можливо, захист від ботів)", page)
                 break
             out.extend(items)
         return out
 
     async def enrich(self, l: Listing) -> Listing:
-        """Підтягує повні дані зі сторінки оголошення: хто подав, округ, витрати, фото.
-        Якщо не вдалося — повертає дані з картки пошуку."""
-        try:
-            text = await self._get(l.url)
-            full = parse_detail_page(text) if text else []
-        except Exception as exc:
-            log.warning("Zimmo: не вдалося відкрити %s: %s", l.url, exc)
-            return l
-        for d in full:
-            if d.id == l.id:
-                d.url = l.url
-                d.photo = d.photo or l.photo
-                d.epc = d.epc or l.epc
-                d.bedrooms = d.bedrooms if d.bedrooms is not None else l.bedrooms
-                d.surface = d.surface or l.surface
-                d.price = d.price or l.price
-                return d
+        """Пошукове API вже віддає всі дані (власник/агенція, округ, EPC) — нічого не докачуємо."""
         return l
 
     async def close(self):
